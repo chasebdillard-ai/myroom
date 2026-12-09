@@ -32,6 +32,7 @@ const { sanitizeRoomHTML, sanitizeTheme, defaultTheme } = require('./sanitize');
 const { onboardNewUser, defaultModulesFor } = require('./seed');
 const { sendVerificationEmail, sendPasswordResetEmail } = require('./mailer');
 const { privacyHtml, termsHtml, contactHtml } = require('./legal');
+const { parseMusicUrl, fetchTrackMetadata } = require('./music');
 
 const FAMILY_ROLES = [
   'Mom', 'Dad', 'Stepmom', 'Stepdad', 'Sister', 'Brother',
@@ -264,6 +265,14 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
         imgSrc: ["'self'", 'data:', 'https:'],
         fontSrc: ["'self'", 'data:'],
         connectSrc: ["'self'"],
+        frameSrc: [
+          "'self'",
+          'https://open.spotify.com',
+          'https://embed.music.apple.com',
+          'https://www.youtube-nocookie.com',
+          'https://www.youtube.com',
+          'https://music.amazon.com',
+        ],
         objectSrc: ["'none'"],
         frameAncestors: ["'none'"],
         baseUri: ["'self'"],
@@ -646,6 +655,7 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
       if (d.profileSongId !== undefined) {
         if (!VALID_SONGS.has(d.profileSongId)) return res.status(400).json({ error: 'Unknown song ID.' });
         add('profile_song_id', d.profileSongId);
+        await db.run('UPDATE room_tracks SET is_profile_song = 0 WHERE user_id = $1', [req.user.id]);
       }
       if (d.familyVisibility !== undefined) add('family_visibility', d.familyVisibility);
       if (d.phone !== undefined) {
@@ -668,10 +678,29 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
     }
   });
 
+  app.post('/api/me/password', requireAuth, requireCsrf, authLimiter, async (req, res, next) => {
+    try {
+      const currentPassword = String(req.body?.currentPassword || '');
+      const newPassword = String(req.body?.newPassword || '');
+      if (newPassword.length < 8 || newPassword.length > 128 || !/\d/.test(newPassword)) {
+        return res.status(400).json({ error: 'New password needs 8+ characters and at least one number.' });
+      }
+      const full = await db.get('SELECT pass_hash FROM users WHERE id = $1', [req.user.id]);
+      if (!full || !(await verifyPassword(currentPassword, full.pass_hash))) {
+        return res.status(401).json({ error: 'Current password is incorrect.' });
+      }
+      const nextHash = await hashPassword(newPassword);
+      await db.run('UPDATE users SET pass_hash = $1 WHERE id = $2', [nextHash, req.user.id]);
+      return res.json({ ok: true, message: 'Password updated ✨' });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   app.get('/api/me/export', requireAuth, async (req, res, next) => {
     try {
       const uid = req.user.id;
-      const [userRow, pins, comments, guestbook, family, theme, messages, follows, music] = await Promise.all([
+      const [userRow, pins, comments, guestbook, family, theme, messages, follows, music, tracks] = await Promise.all([
         db.get('SELECT * FROM users WHERE id = $1', [uid]),
         db.all('SELECT * FROM pins WHERE user_id = $1 ORDER BY created_at DESC', [uid]),
         db.all('SELECT * FROM pin_comments WHERE user_id = $1 ORDER BY created_at DESC', [uid]),
@@ -681,6 +710,7 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
         db.all('SELECT id, sender_id, recipient_id, text, read_at, created_at FROM messages WHERE sender_id = $1 OR recipient_id = $1 ORDER BY created_at ASC', [uid]),
         db.all('SELECT follower_id, followee_id, created_at FROM follows WHERE follower_id = $1 OR followee_id = $1', [uid]),
         db.all('SELECT provider, mode, display_label, scope, updated_at FROM music_connections WHERE user_id = $1', [uid]),
+        db.all('SELECT id, provider, kind, title, artist, source_url, is_profile_song, created_at FROM room_tracks WHERE user_id = $1 ORDER BY created_at DESC', [uid]),
       ]);
 
       const payload = {
@@ -694,6 +724,7 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
         messages,
         follows,
         musicConnections: music,
+        roomTracks: tracks,
       };
       res.setHeader('Content-Disposition', `attachment; filename="myroom-export-${userRow.handle}.json"`);
       return res.json(payload);
@@ -983,7 +1014,7 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
       const blocked = await getBlockedUserIds(db, req.user.id);
       const isBlockedByMe = Boolean(await db.get('SELECT 1 FROM blocks WHERE blocker_id = $1 AND blocked_id = $2', [req.user.id, target.id]));
 
-      const [themeRow, top8, top3, gbRows, musicRows, followRow, friendCountRow, pinCountRow] = await Promise.all([
+      const [themeRow, top8, top3, gbRows, musicRows, trackRows, followRow, friendCountRow, pinCountRow] = await Promise.all([
         db.get('SELECT theme_json FROM room_themes WHERE owner_id = $1', [target.id]),
         computeTop8(db, target.id),
         computeTop3(db, target.id),
@@ -999,6 +1030,7 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
           [target.id]
         ),
         db.all('SELECT provider, mode, display_label FROM music_connections WHERE user_id = $1', [target.id]),
+        db.all('SELECT * FROM room_tracks WHERE user_id = $1 ORDER BY is_profile_song DESC, created_at DESC LIMIT 30', [target.id]),
         db.get('SELECT 1 FROM follows WHERE follower_id = $1 AND followee_id = $2', [req.user.id, target.id]),
         db.get('SELECT COUNT(*) AS cnt FROM follows WHERE follower_id = $1', [target.id]),
         db.get('SELECT COUNT(*) AS cnt FROM pins WHERE user_id = $1', [target.id]),
@@ -1035,6 +1067,19 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
         services[m.provider] = { label: m.display_label, mode: m.mode };
       }
 
+      const tracks = (trackRows || []).map((t) => ({
+        id: t.id,
+        provider: t.provider,
+        kind: t.kind || 'track',
+        title: t.title,
+        artist: t.artist || '',
+        sourceUrl: t.source_url,
+        embedUrl: t.embed_url,
+        isProfileSong: Boolean(t.is_profile_song),
+        createdAt: t.created_at,
+      }));
+      const profileTrack = tracks.find((t) => t.isProfileSong) || null;
+
       const theme = themeRow ? safeParseJson(themeRow.theme_json, defaultTheme()) : defaultTheme();
       const guestbook = gbRows
         .filter((g) => !blocked.has(g.author_id))
@@ -1060,7 +1105,7 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
             [String(Number(friendCountRow.cnt || 0)), 'Friends'],
             [String(Number(pinCountRow.cnt || 0)), 'Pins'],
             [String(guestbook.length), 'Guestbook'],
-            [String(Math.max(1, Number(totalUsersRow.cnt || 1) > 1 ? 2 : 1)), 'Playlists'],
+            [String(Math.max(1, tracks.length || (Number(totalUsersRow.cnt || 1) > 1 ? 2 : 1))), 'Tracks'],
           ];
 
       return res.json({
@@ -1085,6 +1130,8 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
         },
         guestbook,
         services,
+        tracks,
+        profileTrack,
       });
     } catch (err) {
       return next(err);
@@ -1456,6 +1503,119 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
         },
         autoReply,
       });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  /* ==================== REAL ROOM MUSIC TRACKS (SPOTIFY / APPLE / YOUTUBE / AMAZON) ==================== */
+  app.get('/api/me/tracks', requireAuth, async (req, res, next) => {
+    try {
+      const rows = await db.all(
+        'SELECT * FROM room_tracks WHERE user_id = $1 ORDER BY is_profile_song DESC, created_at DESC LIMIT 30',
+        [req.user.id]
+      );
+      const tracks = rows.map((t) => ({
+        id: t.id,
+        provider: t.provider,
+        kind: t.kind || 'track',
+        title: t.title,
+        artist: t.artist || '',
+        sourceUrl: t.source_url,
+        embedUrl: t.embed_url,
+        isProfileSong: Boolean(t.is_profile_song),
+        createdAt: t.created_at,
+      }));
+      return res.json({ tracks, profileTrack: tracks.find((t) => t.isProfileSong) || null });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/me/tracks', requireAuth, requireCsrf, async (req, res, next) => {
+    try {
+      const parsed = parseMusicUrl(req.body?.url);
+      if (parsed.error) return res.status(400).json({ error: parsed.error });
+
+      const countRow = await db.get('SELECT COUNT(*) AS cnt FROM room_tracks WHERE user_id = $1', [req.user.id]);
+      if (Number(countRow.cnt || 0) >= 30) {
+        return res.status(400).json({ error: 'Room playlists support up to 30 tracks — remove one to add another.' });
+      }
+
+      let title = String(req.body?.title || '').trim().slice(0, 100);
+      let artist = String(req.body?.artist || '').trim().slice(0, 80);
+
+      if (!title) {
+        const meta = await fetchTrackMetadata(parsed);
+        if (meta?.title) title = meta.title;
+        if (!artist && meta?.artist) artist = meta.artist;
+      }
+      if (!title) title = parsed.defaultTitle;
+
+      const setAsProfile = req.body?.setAsProfileSong === true || Number(countRow.cnt || 0) === 0;
+      const id = generateId('trk_');
+      const now = new Date().toISOString();
+
+      await db.transaction(async (tx) => {
+        if (setAsProfile) {
+          await tx.run('UPDATE room_tracks SET is_profile_song = 0 WHERE user_id = $1', [req.user.id]);
+        }
+        await tx.run(
+          `INSERT INTO room_tracks (id, user_id, provider, kind, title, artist, source_url, embed_url, is_profile_song, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          [id, req.user.id, parsed.provider, parsed.kind, title, artist, parsed.sourceUrl, parsed.embedUrl, setAsProfile ? 1 : 0, now]
+        );
+      });
+
+      return res.status(201).json({
+        track: {
+          id,
+          provider: parsed.provider,
+          kind: parsed.kind,
+          title,
+          artist,
+          sourceUrl: parsed.sourceUrl,
+          embedUrl: parsed.embedUrl,
+          isProfileSong: setAsProfile,
+          createdAt: now,
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.patch('/api/me/tracks/:id/profile', requireAuth, requireCsrf, async (req, res, next) => {
+    try {
+      const trk = await db.get('SELECT * FROM room_tracks WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
+      if (!trk) return res.status(404).json({ error: 'Track not found.' });
+      await db.transaction(async (tx) => {
+        await tx.run('UPDATE room_tracks SET is_profile_song = 0 WHERE user_id = $1', [req.user.id]);
+        await tx.run('UPDATE room_tracks SET is_profile_song = 1 WHERE id = $1', [trk.id]);
+      });
+      return res.json({
+        profileTrack: {
+          id: trk.id,
+          provider: trk.provider,
+          kind: trk.kind || 'track',
+          title: trk.title,
+          artist: trk.artist || '',
+          sourceUrl: trk.source_url,
+          embedUrl: trk.embed_url,
+          isProfileSong: true,
+          createdAt: trk.created_at,
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.delete('/api/me/tracks/:id', requireAuth, requireCsrf, async (req, res, next) => {
+    try {
+      const del = await db.run('DELETE FROM room_tracks WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
+      if (!del.changes) return res.status(404).json({ error: 'Track not found.' });
+      return res.json({ ok: true });
     } catch (err) {
       return next(err);
     }

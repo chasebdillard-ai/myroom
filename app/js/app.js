@@ -73,6 +73,7 @@ const state = {
   visitorPreview:false, mePhoto:null, comments:{},
   guestbooks:{ me:[...DB.guestbook], chase:[...DB.chaseGuestbook] },
   family:{}, services:{}, theme:null, profileSong:null, sparkleBound:false,
+  tracks:[], profileTrack:null,
   // Live multi-user state
   meId:'me', meUser:null, feedFilter:'all', livePins:[], liveUsers:{},
   liveRooms:{}, liveDirectory:[], liveConvos:[], liveThreads:{},
@@ -417,13 +418,19 @@ function renderHome(){
       <div class="card music-widget">
         <div class="card-title" style="padding:0 2px 10px">Now playing in your room</div>
         <div class="cassette">
-          <div class="row1">
-            <span class="art">${svgIcon('music',20,2)}</span>
-            <div class="song"><b>${esc(curSong.title)}</b><span>${esc(curSong.artist)}</span></div>
-            <button class="play" aria-label="Play profile song" data-toast="Now playing: ${esc(curSong.title)} 🎵">${svgIcon('play',15,0)}</button>
-          </div>
-          <div class="progress"><i></i></div>
-          <div class="times"><span>1:24</span><span>${esc(curSong.dur)}</span></div>
+          ${(() => {
+            const pt = state.profileTrack;
+            const title = pt ? pt.title : curSong.title;
+            const artist = pt ? (pt.artist || pt.provider) : curSong.artist;
+            const icon = pt ? serviceGlyph(pt.provider, 22) : svgIcon('music',20,2);
+            return `<div class="row1">
+              <span class="art">${icon}</span>
+              <div class="song"><b>${esc(title)}</b><span>${esc(artist)}</span></div>
+              <button class="play" aria-label="Open room music player" data-room-user="me">${svgIcon('play',15,0)}</button>
+            </div>
+            <div class="progress"><i></i></div>
+            <div class="times"><span>${pt ? esc(pt.provider.toUpperCase()) : '1:24'}</span><span>${pt ? 'OPEN ROOM' : esc(curSong.dur)}</span></div>`;
+          })()}
         </div>
       </div>
     </aside>
@@ -938,6 +945,8 @@ async function loadRoom(idOrHandle){
       state.liveRooms.me = data;
       state.theme = Object.assign(defaultTheme(), data.theme || {});
       state.services = data.services || {};
+      state.tracks = data.tracks || [];
+      state.profileTrack = data.profileTrack || null;
       state.profileSong = data.user.profileSongId || state.profileSong;
       state.mood = data.user.mood || state.mood;
       DB.meProfile.mood = state.mood;
@@ -960,6 +969,80 @@ function getLiveRoom(id){
   if(!API.live) return null;
   if(id === 'me' || id === state.meId) return state.liveRooms[state.meId] || state.liveRooms.me || null;
   return state.liveRooms[id] || Object.values(state.liveRooms).find(r=>r.user?.handle === id) || null;
+}
+
+function tracksFor(id){
+  const live = getLiveRoom(id);
+  if(live) return live.tracks || [];
+  if(id === 'me' || id === state.meId) return state.tracks || [];
+  return [];
+}
+
+function profileTrackFor(id){
+  const live = getLiveRoom(id);
+  if(live) return live.profileTrack || null;
+  if(id === 'me' || id === state.meId) return state.profileTrack || null;
+  return null;
+}
+
+function parseClientMusicUrl(rawInput){
+  const raw = String(rawInput || '').trim();
+  if(!raw) return { error:'Paste a Spotify, Apple Music, YouTube Music, or Amazon Music link.' };
+  const uriM = raw.match(/^spotify:(track|album|playlist):([A-Za-z0-9]{22})$/i);
+  if(uriM){
+    const kind = uriM[1].toLowerCase(), id = uriM[2];
+    return { provider:'spotify', kind, sourceUrl:`https://open.spotify.com/${kind}/${id}`, embedUrl:`https://open.spotify.com/embed/${kind}/${id}?utm_source=generator`, defaultTitle:`Spotify ${kind}` };
+  }
+  let u;
+  try{ u = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw); }
+  catch{ return { error:'That does not look like a valid music URL.' }; }
+  const host = u.hostname.toLowerCase().replace(/^www\./,'');
+  if(host==='open.spotify.com' || host==='play.spotify.com'){
+    const m = u.pathname.match(/^\/(?:intl-[a-z-]+\/)?(?:embed\/)?(track|album|playlist)\/([A-Za-z0-9]{22})/i);
+    if(!m) return { error:'Paste a Spotify track, album, or playlist share link.' };
+    const kind = m[1].toLowerCase(), id = m[2];
+    return { provider:'spotify', kind, sourceUrl:`https://open.spotify.com/${kind}/${id}`, embedUrl:`https://open.spotify.com/embed/${kind}/${id}?utm_source=generator`, defaultTitle:`Spotify ${kind}` };
+  }
+  if(host==='youtube.com'||host==='m.youtube.com'||host==='music.youtube.com'||host==='youtu.be'){
+    const vid = host==='youtu.be' ? (u.pathname.match(/^\/([A-Za-z0-9_-]{11})/)||[])[1] : (u.searchParams.get('v') || (u.pathname.match(/^\/(?:embed|shorts|live)\/([A-Za-z0-9_-]{11})/)||[])[1]);
+    if(!vid || !/^[A-Za-z0-9_-]{11}$/.test(vid)) return { error:'Paste a YouTube or YouTube Music song link.' };
+    return { provider:'youtube', kind:'track', sourceUrl:`https://music.youtube.com/watch?v=${vid}`, embedUrl:`https://www.youtube-nocookie.com/embed/${vid}?rel=0`, defaultTitle:'YouTube Music track' };
+  }
+  if(host==='music.apple.com'||host==='embed.music.apple.com'){
+    const cp = u.pathname.replace(/\/+$/,'');
+    if(!/^\/[a-z]{2}\/(album|song|playlist)\/[a-z0-9._%/-]+$/i.test(cp)) return { error:'Paste an Apple Music song, album, or playlist link.' };
+    const ti = u.searchParams.get('i');
+    const q = ti && /^\d{4,16}$/.test(ti) ? `?i=${ti}` : '';
+    return { provider:'apple', kind:'track', sourceUrl:`https://music.apple.com${cp}${q}`, embedUrl:`https://embed.music.apple.com${cp}${q}`, defaultTitle:'Apple Music track' };
+  }
+  if(/^music\.amazon\.[a-z.]{2,6}$/.test(host)){
+    const am = u.pathname.match(/^\/(?:embed\/)?(?:albums|tracks|playlists|user-playlists)\/([A-Za-z0-9_-]{8,40})/i);
+    const ta = u.searchParams.get('trackAsin');
+    const tid = (ta && /^[A-Za-z0-9]{8,20}$/.test(ta)) ? ta : (am ? am[1] : null);
+    if(!tid) return { error:'Paste an Amazon Music track, album, or playlist link.' };
+    return { provider:'amazon', kind:'track', sourceUrl:u.href, embedUrl:`https://music.amazon.com/embed/${encodeURIComponent(tid)}/`, defaultTitle:'Amazon Music track' };
+  }
+  return { error:'Paste a share link from Spotify, Apple Music, YouTube Music, or Amazon Music.' };
+}
+
+function embedPlayerHTML(trk, ownerView){
+  const allow = trk.provider === 'spotify'
+    ? 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture'
+    : 'autoplay *; encrypted-media *; fullscreen *; clipboard-write';
+  const sandbox = trk.provider === 'apple'
+    ? 'sandbox="allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation"'
+    : '';
+  return `<div class="embed-player-wrap">
+    <div class="embed-player-head">
+      ${serviceGlyph(trk.provider, 24)}
+      <div class="t">
+        <b>${esc(trk.title)}</b>
+        <span>${esc(trk.artist ? trk.artist + ' · ' : '')}${ownerView ? 'your real profile song' : 'room profile song'}</span>
+      </div>
+    </div>
+    <iframe class="embed-frame ${esc(trk.provider)}" src="${esc(trk.embedUrl)}" title="${esc(trk.title)}" loading="lazy" allow="${allow}" ${sandbox} referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    <a class="embed-open-link" href="${esc(trk.sourceUrl)}" target="_blank" rel="noopener noreferrer">Open in ${esc(trk.provider === 'youtube' ? 'YouTube Music' : trk.provider === 'apple' ? 'Apple Music' : trk.provider === 'amazon' ? 'Amazon Music' : 'Spotify')} ↗</a>
+  </div>`;
 }
 
 function roomSubject(id){
@@ -1242,19 +1325,61 @@ function renderRoom(){
       </div>
 
       <div class="room-panels ${state.roomTab==='music'?'active':''}" data-panel="music">
-        ${ownerView ? `
-        <div class="card services-card">
-          <div class="card-title">Connect your music ${svgIcon('music',16,2.2)} <span class="muted-link">apple · spotify · amazon · youtube</span></div>
-          <p class="services-sub">Wire up your service and your room shows your music badge — ${API.live && API.config?.musicProviders?.spotify==='oauth' ? 'Spotify uses real OAuth; others are simulated demo badges.' : 'demo badges are honestly labeled until provider OAuth is enabled.'}</p>
-          <div class="services-list" id="servicesList">${servicesHTML()}</div>
-        </div>` : `
-        <div class="card services-card visitor">
-          <div class="card-title">Listening on <span class="muted-link">${badgesHTML(subj.id) ? '' : 'a proudly offline mixtape'}</span></div>
-          <div class="services-visitor-badges">${badgesHTML(subj.id) || '<span class="svc-offline">📼 no linked service — just raw tape deck energy</span>'}</div>
-          <p class="services-sub" style="margin-bottom:4px">${esc(first)} is vibing with ${esc(song.title)} this week. Respect.</p>
-        </div>`}
+        ${(() => {
+          const rTracks = tracksFor(subj.id);
+          const pTrack = profileTrackFor(subj.id);
+          return `
+          ${ownerView ? `
+          <div class="card">
+            <div class="card-title">Add your real music ${svgIcon('music',16,2.2)} <span class="muted-link">spotify · apple music · youtube · amazon</span></div>
+            <p class="services-sub">Paste any song, album, or playlist share link from <b>Spotify</b>, <b>Apple Music</b>, <b>YouTube / YouTube Music</b>, or <b>Amazon Music</b> — it embeds a real playable player right in your room.</p>
+            <form class="track-add-form" id="addTrackForm" autocomplete="off">
+              <input id="trackUrlInput" type="url" placeholder="Paste share link — e.g. https://open.spotify.com/track/… or https://music.apple.com/…" required aria-label="Music share URL"/>
+              <div class="track-add-row">
+                <input id="trackTitleInput" type="text" maxlength="100" placeholder="Song title (optional — auto-fills for Spotify & YouTube)" aria-label="Song title"/>
+                <input id="trackArtistInput" type="text" maxlength="80" placeholder="Artist (optional)" aria-label="Artist name"/>
+              </div>
+              <div class="track-add-foot">
+                <label class="track-check"><input type="checkbox" id="trackAsProfile" checked/> Set as my room’s profile song</label>
+                <button type="submit" class="btn pink sm" id="addTrackBtn">${svgIcon('plus',14,2.4)} Add real song</button>
+              </div>
+            </form>
+          </div>` : ''}
+
+          ${rTracks.length ? `
+          <div class="card">
+            <div class="card-title">${ownerView ? 'Your Real Music' : esc(first)+'’s Real Music'} <span class="muted-link">${rTracks.length} ${rTracks.length===1?'track':'tracks'}</span></div>
+            <div id="realTrackList">
+              ${rTracks.map(t => `<div class="real-track-row ${t.isProfileSong ? 'active-profile' : ''}">
+                ${serviceGlyph(t.provider, 28)}
+                <div class="real-track-meta">
+                  <b>${esc(t.title)}</b>
+                  <span>${t.artist ? esc(t.artist) + ' · ' : ''}${esc(t.provider)}${t.isProfileSong ? ' <em class="active-pill">Profile Song</em>' : ''}</span>
+                </div>
+                <div class="real-track-acts">
+                  ${ownerView && !t.isProfileSong ? `<button type="button" class="btn ghost sm" data-set-track="${esc(t.id)}">Set profile song</button>` : ''}
+                  <a class="btn ghost sm" href="${esc(t.sourceUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Open track">↗</a>
+                  ${ownerView ? `<button type="button" class="track-del-btn" data-del-track="${esc(t.id)}" aria-label="Remove ${esc(t.title)}">${svgIcon('x',14,2.2)}</button>` : ''}
+                </div>
+              </div>`).join('')}
+            </div>
+          </div>` : ''}
+
+          ${ownerView ? `
+          <div class="card services-card">
+            <div class="card-title">Music Badges &amp; Connectors <span class="muted-link">apple · spotify · amazon · youtube</span></div>
+            <p class="services-sub">Show what you listen on in your room — ${API.live && API.config?.musicProviders?.spotify==='oauth' ? 'Spotify uses real OAuth; others are badge connectors.' : 'paste any real link above to play music immediately, or add service badges below.'}</p>
+            <div class="services-list" id="servicesList">${servicesHTML()}</div>
+          </div>` : `
+          <div class="card services-card visitor">
+            <div class="card-title">Listening on <span class="muted-link">${badgesHTML(subj.id) || pTrack ? '' : 'a proudly offline mixtape'}</span></div>
+            <div class="services-visitor-badges">${badgesHTML(subj.id) || (pTrack ? serviceGlyph(pTrack.provider, 22) : '<span class="svc-offline">📼 no linked service — just raw tape deck energy</span>')}</div>
+            <p class="services-sub" style="margin-bottom:4px">${esc(first)} is vibing with ${esc(pTrack ? pTrack.title : song.title)} this week. Respect.</p>
+          </div>`}
+          `;
+        })()}
         <div class="card">
-          <div class="card-title">Playlists <span class="muted-link">${ownerView ? 'tap any song to make it your profile song' : DB.playlists.length+' public'}</span></div>
+          <div class="card-title">Classic MyRoom Mixtapes <span class="muted-link">${ownerView ? 'tap any song to switch back to a built-in tape' : DB.playlists.length+' public'}</span></div>
           ${DB.playlists.map(pl=>`
             <div style="padding:6px 18px 4px;font-weight:800;font-size:13px;color:var(--ink-2)">📼 ${esc(pl.name)}</div>
             <div class="songlist">
@@ -1359,23 +1484,28 @@ function renderRoom(){
         </div>` : ''}
       </div>`}
       <div class="card player-card">
-        <div class="player-cover">
-          <div class="bg" style="background:linear-gradient(135deg,${song.art[0]},${song.art[1]})"></div>
-          <div class="disc"></div>
-        </div>
-        <div class="player-body">
-          <b>${esc(song.title)}</b>
-          <span>${esc(song.artist)} · ${ownerView?'your profile song':'profile song'}</span>
-          ${badgesHTML(subj.id)}
-          <div class="player-ctrl">
-            <button aria-label="Shuffle" data-toast="Shuffling your room 🎲">${svgIcon('shuffle',17,2)}</button>
-            <button aria-label="Previous track">${svgIcon('skipBack',17,2)}</button>
-            <button class="main" aria-label="Play profile song" data-toast="Now playing in ${ownerView?'your':esc(first)+'’s'} room 🎵">${svgIcon('play',15,0)}</button>
-            <button aria-label="Next track">${svgIcon('skipFwd',17,2)}</button>
-            <button aria-label="Repeat" data-toast="Loop forever 🔁">${svgIcon('repeat',17,2)}</button>
+        ${(() => {
+          const pTrack = profileTrackFor(subj.id);
+          if(pTrack) return embedPlayerHTML(pTrack, ownerView);
+          return `<div class="player-cover">
+            <div class="bg" style="background:linear-gradient(135deg,${song.art[0]},${song.art[1]})"></div>
+            <div class="disc"></div>
           </div>
-          <div class="player-progress" style="margin:10px 0 0"><i></i></div>
-        </div>
+          <div class="player-body">
+            <b>${esc(song.title)}</b>
+            <span>${esc(song.artist)} · ${ownerView?'your profile song':'profile song'}</span>
+            ${badgesHTML(subj.id)}
+            <div class="player-ctrl">
+              <button aria-label="Shuffle" data-toast="Shuffling your room 🎲">${svgIcon('shuffle',17,2)}</button>
+              <button aria-label="Previous track">${svgIcon('skipBack',17,2)}</button>
+              <button class="main" aria-label="Play profile song" ${ownerView ? 'data-goto-tab="music"' : `data-toast="Now playing in ${esc(first)}’s room 🎵"`}>${svgIcon('play',15,0)}</button>
+              <button aria-label="Next track">${svgIcon('skipFwd',17,2)}</button>
+              <button aria-label="Repeat" data-toast="Loop forever 🔁">${svgIcon('repeat',17,2)}</button>
+            </div>
+            <div class="player-progress" style="margin:10px 0 0"><i></i></div>
+            ${ownerView ? `<button type="button" class="btn ghost sm block" style="margin-top:10px" data-goto-tab="music">${svgIcon('plus',14,2.2)} Add a real song</button>` : ''}
+          </div>`;
+        })()}
       </div>
       <div class="card">
         <div class="card-title">Sign the wall</div>
@@ -1669,7 +1799,10 @@ function wireRoom(){
   });
 
   $$('[data-interest]').forEach(c=>c.addEventListener('click', ()=>c.classList.toggle('active')));
-  $$('[data-goto-tab="guestbook"]').forEach(el=>el.addEventListener('click', ()=>{ state.roomTab='guestbook'; renderRoom(); }));
+  $$('[data-goto-tab]').forEach(el=>el.addEventListener('click', ()=>{
+    state.roomTab = el.getAttribute('data-goto-tab') || 'guestbook';
+    renderRoom();
+  }));
 
   // guestbook sign
   const gbInput = $('#gbInput');
@@ -1726,19 +1859,134 @@ function wireRoom(){
     else toast(`${user(uid).name.split(' ')[0]} hasn’t joined myroom yet — but they will ✨`);
   }));
 
-  // playlist rows -> set profile song (owner), vibes (visitor)
+  // real music track composer (Spotify / Apple Music / YouTube Music / Amazon Music)
+  const addTrackForm = $('#addTrackForm');
+  if(addTrackForm) addTrackForm.addEventListener('submit', async e=>{
+    e.preventDefault();
+    const url = ($('#trackUrlInput')?.value || '').trim();
+    const title = ($('#trackTitleInput')?.value || '').trim();
+    const artist = ($('#trackArtistInput')?.value || '').trim();
+    const setAsProfileSong = Boolean($('#trackAsProfile')?.checked);
+    if(!url){ toast('Paste a music link first 🎵','music'); return; }
+
+    if(API.live){
+      const btn = $('#addTrackBtn');
+      if(btn) btn.disabled = true;
+      try{
+        const res = await API.post('/api/me/tracks', { url, title, artist, setAsProfileSong });
+        const trk = res.track;
+        if(trk.isProfileSong){
+          state.tracks.forEach(t => t.isProfileSong = false);
+          state.profileTrack = trk;
+        }
+        state.tracks.unshift(trk);
+        if(state.liveRooms[state.meId]){
+          state.liveRooms[state.meId].tracks = state.tracks;
+          state.liveRooms[state.meId].profileTrack = state.profileTrack;
+        }
+        state.roomTab = 'music';
+        renderRoom();
+        renderHome();
+        toast(`Added "${trk.title}" to your room 🎵`,'music');
+      }catch(err){
+        toast(err.message || 'Could not add that music link','x');
+      }finally{
+        if(btn) btn.disabled = false;
+      }
+      return;
+    }
+
+    const parsed = parseClientMusicUrl(url);
+    if(parsed.error){ toast(parsed.error,'x'); return; }
+    const trk = {
+      id: 'trk_' + Date.now().toString(36),
+      provider: parsed.provider,
+      kind: parsed.kind,
+      title: title || parsed.defaultTitle,
+      artist,
+      sourceUrl: parsed.sourceUrl,
+      embedUrl: parsed.embedUrl,
+      isProfileSong: setAsProfileSong || state.tracks.length === 0,
+    };
+    if(trk.isProfileSong){
+      state.tracks.forEach(t => t.isProfileSong = false);
+      state.profileTrack = trk;
+    }
+    state.tracks.unshift(trk);
+    storeSet('myroom-tracks-v1', state.tracks);
+    state.roomTab = 'music';
+    renderRoom(); renderHome();
+    toast(`Added "${trk.title}" to your room 🎵`,'music');
+  });
+
+  // set real track as profile song
+  $$('[data-set-track]').forEach(btn=>btn.addEventListener('click', async ()=>{
+    const tid = btn.dataset.setTrack;
+    if(API.live){
+      try{
+        const res = await API.patch(`/api/me/tracks/${encodeURIComponent(tid)}/profile`);
+        state.tracks.forEach(t => t.isProfileSong = (t.id === tid));
+        state.profileTrack = res.profileTrack;
+        if(state.liveRooms[state.meId]){
+          state.liveRooms[state.meId].tracks = state.tracks;
+          state.liveRooms[state.meId].profileTrack = state.profileTrack;
+        }
+        state.roomTab='music'; renderRoom(); renderHome();
+        toast(`Profile song: ${res.profileTrack.title} 🎵`,'music');
+      }catch(err){ toast(err.message,'x'); }
+      return;
+    }
+    state.tracks.forEach(t => t.isProfileSong = (t.id === tid));
+    state.profileTrack = state.tracks.find(t => t.id === tid) || null;
+    storeSet('myroom-tracks-v1', state.tracks);
+    state.roomTab='music'; renderRoom(); renderHome();
+    if(state.profileTrack) toast(`Profile song: ${state.profileTrack.title} 🎵`,'music');
+  }));
+
+  // delete real track
+  $$('[data-del-track]').forEach(btn=>btn.addEventListener('click', async ()=>{
+    const tid = btn.dataset.delTrack;
+    if(API.live){
+      try{
+        await API.del(`/api/me/tracks/${encodeURIComponent(tid)}`);
+        state.tracks = state.tracks.filter(t => t.id !== tid);
+        if(state.profileTrack?.id === tid) state.profileTrack = null;
+        if(state.liveRooms[state.meId]){
+          state.liveRooms[state.meId].tracks = state.tracks;
+          state.liveRooms[state.meId].profileTrack = state.profileTrack;
+        }
+        state.roomTab='music'; renderRoom(); renderHome();
+        toast('Track removed from your room');
+      }catch(err){ toast(err.message,'x'); }
+      return;
+    }
+    state.tracks = state.tracks.filter(t => t.id !== tid);
+    if(state.profileTrack?.id === tid) state.profileTrack = null;
+    storeSet('myroom-tracks-v1', state.tracks);
+    state.roomTab='music'; renderRoom(); renderHome();
+    toast('Track removed from your room');
+  }));
+
+  // classic playlist rows -> set profile song (owner), vibes (visitor)
   $$('[data-play-song]').forEach(b=>b.addEventListener('click', async ()=>{
     const key = b.getAttribute('data-play-song'); if(!key || !DB.songs[key]) return;
     if(ownerView){
       state.profileSong = key;
+      state.profileTrack = null;
+      state.tracks.forEach(t => t.isProfileSong = false);
       if(API.live){
         try{
           const res = await API.patch('/api/me', { profileSongId: key });
           state.meUser = res.user;
-          if(state.liveRooms[state.meId]) state.liveRooms[state.meId].user.profileSongId = key;
+          if(state.liveRooms[state.meId]){
+            state.liveRooms[state.meId].user.profileSongId = key;
+            state.liveRooms[state.meId].profileTrack = null;
+            (state.liveRooms[state.meId].tracks || []).forEach(t => t.isProfileSong = false);
+          }
         }catch(err){ toast(err.message,'x'); return; }
       } else {
         storeSet('myroom-profile-song-v1', key);
+        storeSet('myroom-tracks-v1', state.tracks);
       }
       state.roomTab='music'; renderRoom(); renderHome();
       toast(`Profile song: ${DB.songs[key].title} 🎵`,'music');
@@ -2071,6 +2319,8 @@ async function doLogout(){
     state.liveRooms = {};
     state.liveConvos = [];
     state.liveThreads = {};
+    state.tracks = [];
+    state.profileTrack = null;
     state.activeLivePartner = null;
   } else {
     try{ localStorage.removeItem(SESS_KEY); }catch{}
@@ -2678,8 +2928,15 @@ async function openSettingsModal(){
           <div class="modal-row"><button type="submit" class="btn sm">Save profile</button></div>
         </form>
         <hr class="settings-divider"/>
+        <form id="changePassForm" style="display:flex;flex-direction:column;gap:9px">
+          <b style="font-size:13px">Change password</b>
+          <label class="modal-field">Current password<input type="password" id="curPassIn" autocomplete="current-password" required/></label>
+          <label class="modal-field">New password (8+ chars, one number)<input type="password" id="newPassIn" minlength="8" autocomplete="new-password" required/></label>
+          <div class="modal-row"><button type="submit" class="btn ghost sm">Update password</button></div>
+        </form>
+        <hr class="settings-divider"/>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-          <div><b>Your data (GDPR)</b><div style="font-size:12px;color:var(--ink-2)">Download all your Pins, guestbook, family, messages &amp; room theme as JSON.</div></div>
+          <div><b>Your data (GDPR)</b><div style="font-size:12px;color:var(--ink-2)">Download all your Pins, guestbook, family, music, messages &amp; room theme as JSON.</div></div>
           <a class="btn ghost sm" href="/api/me/export" download>Export JSON</a>
         </div>
         ${blockedList.length ? `
@@ -2736,6 +2993,19 @@ async function openSettingsModal(){
       await loadRoom('me');
       renderHeader(); renderHome();
       toast('Profile updated ✨');
+    }catch(err){ toast(err.message,'x'); }
+  });
+
+  $('#changePassForm')?.addEventListener('submit', async e=>{
+    e.preventDefault();
+    try{
+      const res = await API.post('/api/me/password', {
+        currentPassword: $('#curPassIn').value,
+        newPassword: $('#newPassIn').value,
+      });
+      $('#curPassIn').value = '';
+      $('#newPassIn').value = '';
+      toast(res.message || 'Password updated ✨');
     }catch(err){ toast(err.message,'x'); }
   });
 
@@ -2837,6 +3107,8 @@ async function init(){
   state.services = Object.assign({}, DB.defaultServices, storeGet('myroom-services-v1', {}));
   state.storedFamily = storeGet('myroom-family-v1', null);
   state.profileSong = storeGet('myroom-profile-song-v1', null);
+  state.tracks = storeGet('myroom-tracks-v1', []);
+  state.profileTrack = state.tracks.find(t => t.isProfileSong) || null;
   state.theme = Object.assign(defaultTheme(), storeGet('myroom-room-theme-v1', {}));
 
   const sess = storeGet(SESS_KEY, null);

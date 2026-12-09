@@ -282,6 +282,44 @@ test('Multi-user signup, Chase first-friend invariant, CSRF enforcement, Pins, R
   assert.ok(!bobFeedBlocked.data.pins.some((p) => p.id === pinId), 'Blocked user pins hidden');
   await bob.req('DELETE', `/api/blocks/${sAlice.data.user.id}`);
 
+  // 12.5) Real Music Tracks (Spotify / Apple Music / YouTube Music / Amazon Music) + rejecting unsafe URLs
+  const evilTrack = await alice.req('POST', '/api/me/tracks', { url: 'https://evil.example/payload.html' });
+  assert.equal(evilTrack.status, 400);
+
+  const spTrack = await alice.req('POST', '/api/me/tracks', {
+    url: 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=abc',
+    title: 'Never Gonna Give You Up',
+    artist: 'Rick Astley',
+    setAsProfileSong: true,
+  });
+  assert.equal(spTrack.status, 201);
+  assert.equal(spTrack.data.track.provider, 'spotify');
+  assert.equal(spTrack.data.track.embedUrl, 'https://open.spotify.com/embed/track/4cOdK2wGLETKBW3PvgPWqT?utm_source=generator');
+
+  const appleTrack = await alice.req('POST', '/api/me/tracks', {
+    url: 'https://music.apple.com/us/album/welcome-to-the-black-parade/1156311431?i=1156311579',
+    title: 'Welcome to the Black Parade',
+    artist: 'My Chemical Romance',
+    setAsProfileSong: false,
+  });
+  assert.equal(appleTrack.status, 201);
+  assert.equal(appleTrack.data.track.provider, 'apple');
+  assert.ok(appleTrack.data.track.embedUrl.startsWith('https://embed.music.apple.com/'));
+
+  const ytTrack = await alice.req('POST', '/api/me/tracks', {
+    url: 'https://music.youtube.com/watch?v=dQw4w9WgXcQ',
+    title: 'YT Test Track',
+    setAsProfileSong: false,
+  });
+  assert.equal(ytTrack.status, 201);
+  assert.equal(ytTrack.data.track.embedUrl, 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0');
+
+  // Switch Alice's active profile song to Apple Music track & verify Bob sees it when visiting Alice's room
+  await alice.req('PATCH', `/api/me/tracks/${appleTrack.data.track.id}/profile`);
+  const bobSeesMusic = await bob.req('GET', '/api/rooms/alice_2006');
+  assert.equal(bobSeesMusic.data.profileTrack.id, appleTrack.data.track.id);
+  assert.equal(bobSeesMusic.data.tracks.length, 3);
+
   // 13) GDPR Export & Permanent Account Deletion
   const exp = await alice.req('GET', '/api/me/export');
   assert.equal(exp.status, 200);

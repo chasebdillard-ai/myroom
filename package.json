@@ -14,7 +14,7 @@
     "test:e2e": "node qa-prod.js",
     "test:single": "node qa-single.js",
     "test:demo": "node qa-v2.js",
-    "check": "node --check server/index.js server/app.js server/db.js server/auth.js server/sanitize.js server/seed.js app/js/api.js app/js/app.js app/js/data.js app/js/scenes.js",
+    "check": "node --check server/index.js server/app.js server/db.js server/auth.js server/sanitize.js server/seed.js server/music.js app/js/api.js app/js/app.js app/js/data.js app/js/scenes.js",
     "test": "npm run check && npm run test:api"
   },
   "dependencies": {

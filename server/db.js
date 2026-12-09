@@ -314,6 +314,20 @@ const SCHEMA_STATEMENTS = [
     PRIMARY KEY (user_id, provider)
   )`,
 
+  `CREATE TABLE IF NOT EXISTS room_tracks (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'track',
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL,
+    embed_url TEXT NOT NULL,
+    is_profile_song INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_room_tracks_user ON room_tracks(user_id, created_at DESC)`,
+
   `CREATE TABLE IF NOT EXISTS uploads (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

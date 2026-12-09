@@ -257,6 +257,15 @@ test('Multi-user signup, Chase first-friend invariant, CSRF enforcement, Pins, R
   const okUp = await alice.req('POST', '/api/uploads', okForm);
   assert.equal(okUp.status, 201);
   assert.ok(okUp.data.url.startsWith('/uploads/'));
+  const fetchedImg = await fetch(baseUrl + okUp.data.url);
+  assert.equal(fetchedImg.status, 200);
+  assert.equal(fetchedImg.headers.get('content-type'), 'image/png');
+  assert.equal(fetchedImg.headers.get('x-content-type-options'), 'nosniff');
+
+  // Shareable /@handle room link renders OpenGraph card
+  const ogResp = await alice.req('GET', '/@alice_2006');
+  assert.equal(ogResp.status, 200);
+  assert.ok(ogResp.data.includes('og:title') && ogResp.data.includes('Alice Vance'));
 
   // 12) Report & Block filtering
   const rep = await bob.req('POST', '/api/reports', { targetType: 'pin', targetId: pinId, reason: 'Testing report flow' });

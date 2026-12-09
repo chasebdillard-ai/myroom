@@ -318,11 +318,21 @@ const SCHEMA_STATEMENTS = [
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
+    filename TEXT NOT NULL UNIQUE,
     url TEXT NOT NULL,
     mime TEXT NOT NULL,
     size INTEGER NOT NULL,
+    data_b64 TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
+
+  `CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id)`,
 
   `CREATE TABLE IF NOT EXISTS reports (
     id TEXT PRIMARY KEY,

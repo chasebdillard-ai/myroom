@@ -30,7 +30,7 @@ const {
 } = require('./auth');
 const { sanitizeRoomHTML, sanitizeTheme, defaultTheme } = require('./sanitize');
 const { onboardNewUser, defaultModulesFor } = require('./seed');
-const { sendVerificationEmail } = require('./mailer');
+const { sendVerificationEmail, sendPasswordResetEmail } = require('./mailer');
 const { privacyHtml, termsHtml, contactHtml } = require('./legal');
 
 const FAMILY_ROLES = [
@@ -303,12 +303,54 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
   app.use('/api', apiLimiter);
   app.use(makeSessionMiddleware(db));
 
-  // Public uploaded images with strict non-executable headers
-  app.use('/uploads', (req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-    next();
-  }, express.static(resolvedUploadsDir, { maxAge: '30d', immutable: true }));
+  // Public uploaded images served from DB (survives Render/Koyeb ephemeral restarts) with strict headers
+  app.get('/uploads/:filename', async (req, res, next) => {
+    try {
+      const fn = String(req.params.filename || '');
+      if (!/^[a-z0-9_.-]+\.(jpg|jpeg|png|webp|gif)$/i.test(fn)) {
+        return res.status(404).end();
+      }
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+
+      const row = await db.get('SELECT mime, data_b64 FROM uploads WHERE filename = $1', [fn]);
+      if (row && row.data_b64) {
+        const buf = Buffer.from(row.data_b64, 'base64');
+        res.setHeader('Content-Type', row.mime || 'application/octet-stream');
+        res.setHeader('Content-Length', buf.length);
+        return res.end(buf);
+      }
+      const diskPath = path.join(resolvedUploadsDir, fn);
+      if (fs.existsSync(diskPath)) return res.sendFile(diskPath);
+      return res.status(404).end();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Shareable public room URLs (/@handle) with OpenGraph social preview tags
+  app.get('/@:handle', async (req, res, next) => {
+    try {
+      const h = String(req.params.handle || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
+      const u = h ? await db.get('SELECT handle, name, mood, tag FROM users WHERE handle = $1', [h]) : null;
+      const escAttr = (s) => String(s || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+      const title = u ? `${u.name} (@${u.handle}) — MyRoom` : 'MyRoom — your space, your people, your noise';
+      const desc = u ? `${u.mood || u.tag || 'Visit my room on MyRoom'} — sign my guestbook on MyRoom.` : 'The nostalgic social network rebuilt for now.';
+      const targetHash = u ? `/#room/${encodeURIComponent(u.handle)}` : '/';
+      res.type('html').send(`<!doctype html><html lang="en"><head>
+<meta charset="utf-8"/>
+<title>${escAttr(title)}</title>
+<meta property="og:title" content="${escAttr(title)}"/>
+<meta property="og:description" content="${escAttr(desc)}"/>
+<meta property="og:type" content="profile"/>
+<meta name="twitter:card" content="summary"/>
+<meta http-equiv="refresh" content="0;url=${escAttr(targetHash)}"/>
+</head><body><script>location.replace(${JSON.stringify(targetHash)});</script><p>Opening <a href="${escAttr(targetHash)}">${escAttr(title)}</a>…</p></body></html>`);
+    } catch (err) {
+      return next(err);
+    }
+  });
 
   // Legal pages (public, no login required)
   const modEmail = () => process.env.MODERATION_EMAIL || 'safety@myroom.app';
@@ -328,11 +370,17 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
 
   app.get('/api/config', async (req, res) => {
     const spotifyConfigured = Boolean(process.env.SPOTIFY_CLIENT_ID && process.env.SPOTIFY_CLIENT_SECRET);
+    const seedDemo = process.env.SEED_DEMO_DATA !== 'false';
+    const demoLoginEnabled = process.env.SHOW_DEMO_LOGIN === 'true'
+      ? seedDemo
+      : (process.env.NODE_ENV !== 'production' && seedDemo);
     res.json({
       mode: 'live',
       allowCustomCss: process.env.ALLOW_CUSTOM_CSS !== 'false',
       enablePhoneLogin: process.env.ENABLE_PHONE_LOGIN === 'true',
       requireVerified: process.env.REQUIRE_VERIFIED === 'true',
+      demoLoginEnabled,
+      smtpConfigured: Boolean(process.env.SMTP_URL),
       moderationEmail: modEmail(),
       musicProviders: {
         spotify: spotifyConfigured ? 'oauth' : 'demo',
@@ -411,7 +459,7 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
         await onboardNewUser(tx, userId, name);
       });
 
-      const appUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+      const appUrl = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
       sendVerificationEmail({
         to: email,
         name,
@@ -501,6 +549,62 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
       if (!user) return res.status(400).send('Verification link is invalid or already used.');
       await db.run('UPDATE users SET verified_at = $1, verify_token_hash = NULL WHERE id = $2', [new Date().toISOString(), user.id]);
       return res.redirect('/#room');
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/auth/forgot', authLimiter, async (req, res, next) => {
+    try {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return res.status(400).json({ error: 'Enter a valid email address.' });
+      }
+      const userRow = await db.get('SELECT id, name, email FROM users WHERE email = $1', [email]);
+      if (userRow) {
+        const rawTok = generateToken(24);
+        const hash = sha256(rawTok);
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+        await db.run('DELETE FROM password_resets WHERE user_id = $1', [userRow.id]);
+        await db.run(
+          'INSERT INTO password_resets (token_hash, user_id, expires_at, created_at) VALUES ($1,$2,$3,$4)',
+          [hash, userRow.id, expiresAt, now.toISOString()]
+        );
+        const appUrl = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+        sendPasswordResetEmail({
+          to: userRow.email,
+          name: userRow.name,
+          resetUrl: `${appUrl}/#reset/${encodeURIComponent(rawTok)}`,
+        }).catch((err) => console.error('[mailer] reset error:', err.message));
+      }
+      // Always respond identically to avoid account enumeration
+      return res.json({ ok: true, message: 'If an account with that email exists, a reset link has been sent.' });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/auth/reset', authLimiter, async (req, res, next) => {
+    try {
+      const rawTok = String(req.body?.token || '').trim();
+      const password = String(req.body?.password || '');
+      if (!rawTok) return res.status(400).json({ error: 'Reset token is required.' });
+      if (password.length < 8 || password.length > 128 || !/\d/.test(password)) {
+        return res.status(400).json({ error: 'Password needs 8+ characters and at least one number.' });
+      }
+      const hash = sha256(rawTok);
+      const row = await db.get('SELECT * FROM password_resets WHERE token_hash = $1', [hash]);
+      if (!row || new Date(row.expires_at).getTime() <= Date.now()) {
+        return res.status(400).json({ error: 'Reset link is invalid or expired.' });
+      }
+      const passHash = await hashPassword(password);
+      await db.transaction(async (tx) => {
+        await tx.run('UPDATE users SET pass_hash = $1 WHERE id = $2', [passHash, row.user_id]);
+        await tx.run('DELETE FROM password_resets WHERE user_id = $1', [row.user_id]);
+        await tx.run('DELETE FROM sessions WHERE user_id = $1', [row.user_id]);
+      });
+      return res.json({ ok: true, message: 'Password updated! You can log in now.' });
     } catch (err) {
       return next(err);
     }
@@ -1411,7 +1515,7 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
     const verifier = generateToken(48);
     const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
     const stateTok = generateToken(16);
-    const appUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+    const appUrl = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
     const redirectUri = `${appUrl}/api/music/spotify/callback`;
 
     res.cookie('myroom_sp_pkce', encryptSecret(JSON.stringify({ verifier, state: stateTok })), {
@@ -1446,7 +1550,7 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
       if (!pkce || !req.query.code || req.query.state !== pkce.state) {
         return res.status(400).send('Invalid Spotify OAuth state.');
       }
-      const appUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+      const appUrl = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
       const redirectUri = `${appUrl}/api/music/spotify/callback`;
 
       const tokenResp = await fetch('https://accounts.spotify.com/api/token', {
@@ -1514,14 +1618,18 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
       const kind = req.body?.kind === 'avatar' ? 'avatar' : 'room_bg';
       const id = generateId('up_');
       const filename = `${id}.${detected.ext}`;
-      const diskPath = path.join(resolvedUploadsDir, filename);
-      fs.writeFileSync(diskPath, req.file.buffer);
-
       const url = `/uploads/${filename}`;
       const now = new Date().toISOString();
+      const dataB64 = req.file.buffer.toString('base64');
+
+      // Keep DB lean on free tier: replace previous avatar upload for same user
+      if (kind === 'avatar') {
+        await db.run('DELETE FROM uploads WHERE owner_id = $1 AND kind = $2', [req.user.id, 'avatar']);
+      }
+
       await db.run(
-        'INSERT INTO uploads (id, owner_id, kind, url, mime, size, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-        [id, req.user.id, kind, url, detected.mime, req.file.buffer.length, now]
+        'INSERT INTO uploads (id, owner_id, kind, filename, url, mime, size, data_b64, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+        [id, req.user.id, kind, filename, url, detected.mime, req.file.buffer.length, dataB64, now]
       );
 
       if (kind === 'avatar') {

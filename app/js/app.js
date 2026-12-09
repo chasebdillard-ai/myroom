@@ -231,10 +231,23 @@ function go(route){
   if(API.live && API.user && route==='room'){ loadRoom(state.roomUser); }
   if(API.live && API.user && route==='messages'){ loadConversations(); }
 }
-window.addEventListener('hashchange',()=>{
-  const r = location.hash.replace('#','') || 'home';
+function applyHashRoute(){
+  const raw = location.hash.replace(/^#/,'');
+  if(raw.startsWith('room/')){
+    const handle = decodeURIComponent(raw.slice(5)).replace(/^@/,'').trim();
+    if(handle){ state.roomUser = handle; state.visitorPreview = false; }
+    go('room');
+    return;
+  }
+  if(raw.startsWith('reset/') && API.live){
+    const tok = decodeURIComponent(raw.slice(6)).trim();
+    if(tok){ openResetPasswordModal(tok); }
+    return;
+  }
+  const r = raw || 'home';
   go(['home','reels','room','explore','messages'].includes(r) ? r : 'home');
-});
+}
+window.addEventListener('hashchange', applyHashRoute);
 
 /* ================= HOME ================= */
 async function loadFeed(filter = 'all'){
@@ -1884,12 +1897,39 @@ function wireCustomize(ownerView){
     await persist(true); stay();
   });
 
+  async function compressImageForUpload(file, maxDim = 1280, quality = 0.82){
+    if(!file || file.type === 'image/gif') return file;
+    return new Promise((resolve) => {
+      const rd = new FileReader();
+      rd.onerror = () => resolve(file);
+      rd.onload = () => {
+        const img = new Image();
+        img.onerror = () => resolve(file);
+        img.onload = () => {
+          const sc = Math.min(1, maxDim / Math.max(img.width, img.height));
+          if(sc >= 1 && file.size < 450 * 1024) return resolve(file);
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(img.width * sc));
+          c.height = Math.max(1, Math.round(img.height * sc));
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          c.toBlob((blob) => {
+            if(!blob) return resolve(file);
+            resolve(new File([blob], 'upload.jpg', { type: 'image/jpeg' }));
+          }, 'image/jpeg', quality);
+        };
+        img.src = rd.result;
+      };
+      rd.readAsDataURL(file);
+    });
+  }
+
   // image upload (server multipart upload in live mode; canvas downscale in offline demo)
   $('#customImgFile')?.addEventListener('change', async e=>{
     const f = e.target.files && e.target.files[0]; if(!f) return;
     if(API.live){
       try{
-        const up = await API.upload(f, 'room_bg');
+        const ready = await compressImageForUpload(f, 1280, 0.82);
+        const up = await API.upload(ready, 'room_bg');
         th.imgURL = up.url; th.imgDataUrl = null;
         await persist(true); stay();
         toast('Background image uploaded 🖼️','image');
@@ -2060,13 +2100,18 @@ function configureGateMode(){
   const signupFine = $('#signupFine');
   const loginFine = $('#loginFine');
   const loginModes = $('#loginModes');
+  const demoBtn = $('#demoLoginBtn');
   if(API.live){
     if(ageLbl) ageLbl.hidden = false;
+    if(demoBtn) demoBtn.hidden = !API.config.demoLoginEnabled;
     if(phoneHint) phoneHint.textContent = API.config.enablePhoneLogin
       ? '(optional — profile field & phone login)'
       : '(optional — profile field only)';
     if(signupFine) signupFine.textContent = 'Real MyRoom account — passwords are salted & hashed server-side with scrypt.';
-    if(loginFine) loginFine.innerHTML = `Need help logging in? Contact <a href="/contact" class="linklike">${esc(API.config.moderationEmail || 'safety@myroom.app')}</a>.`;
+    if(loginFine){
+      loginFine.innerHTML = `<button type="button" class="linklike" id="liveForgotBtn">Forgot password?</button> · Need help? <a href="/contact" class="linklike">${esc(API.config.moderationEmail || 'safety@myroom.app')}</a>`;
+      $('#liveForgotBtn')?.addEventListener('click', openForgotPasswordModal);
+    }
     if(loginModes){
       loginModes.hidden = !API.config.enablePhoneLogin;
       if(!API.config.enablePhoneLogin){
@@ -2076,8 +2121,68 @@ function configureGateMode(){
     }
   } else {
     if(ageLbl) ageLbl.hidden = true;
+    if(demoBtn) demoBtn.hidden = false;
     if(loginModes) loginModes.hidden = false;
   }
+}
+
+function openForgotPasswordModal(){
+  const sheet = $('#sheet');
+  sheet.innerHTML = `
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet-panel">
+      <div class="sheet-head"><span>Reset your password</span><button class="post-menu" data-close aria-label="Close">${svgIcon('x',20)}</button></div>
+      <form class="modal-body" id="forgotForm">
+        <p style="margin:0;font-size:13px;color:var(--ink-2)">Enter the email on your MyRoom account and we’ll send a 1-hour password reset link.</p>
+        <label class="modal-field">Email<input id="fpEmail" type="email" required placeholder="you@example.com" autocomplete="email"/></label>
+        <div class="modal-row">
+          <button type="button" class="btn ghost sm" data-close>Cancel</button>
+          <button type="submit" class="btn sm">Send reset link</button>
+        </div>
+      </form>
+    </div>`;
+  sheet.classList.add('open');
+  const close = ()=>sheet.classList.remove('open');
+  $$('[data-close]', sheet).forEach(b=>b.addEventListener('click', close));
+  $('#forgotForm').addEventListener('submit', async e=>{
+    e.preventDefault();
+    try{
+      const res = await API.post('/api/auth/forgot', { email: $('#fpEmail').value.trim() });
+      close();
+      toast(res.message || 'Check your email for the reset link ✉️');
+    }catch(err){ toast(err.message,'x'); }
+  });
+}
+
+function openResetPasswordModal(token){
+  const sheet = $('#sheet');
+  sheet.innerHTML = `
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet-panel">
+      <div class="sheet-head"><span>Choose a new password</span><button class="post-menu" data-close aria-label="Close">${svgIcon('x',20)}</button></div>
+      <form class="modal-body" id="resetPassForm">
+        <label class="modal-field">New password (8+ chars, one number)<input id="rpPass" type="password" required minlength="8" autocomplete="new-password"/></label>
+        <label class="modal-field">Confirm new password<input id="rpConfirm" type="password" required minlength="8" autocomplete="new-password"/></label>
+        <div class="modal-row">
+          <button type="button" class="btn ghost sm" data-close>Cancel</button>
+          <button type="submit" class="btn pink sm">Update password</button>
+        </div>
+      </form>
+    </div>`;
+  sheet.classList.add('open');
+  const close = ()=>sheet.classList.remove('open');
+  $$('[data-close]', sheet).forEach(b=>b.addEventListener('click', close));
+  $('#resetPassForm').addEventListener('submit', async e=>{
+    e.preventDefault();
+    const p1 = $('#rpPass').value, p2 = $('#rpConfirm').value;
+    if(p1 !== p2){ toast('Passwords do not match','x'); return; }
+    try{
+      const res = await API.post('/api/auth/reset', { token, password: p1 });
+      close();
+      location.hash = '#home';
+      toast(res.message || 'Password updated — log in now ✨');
+    }catch(err){ toast(err.message,'x'); }
+  });
 }
 function wireGate(){
   if(state.gateWired) return;
@@ -2715,11 +2820,11 @@ async function init(){
     }
     renderHeader(); renderBottomNav(); renderHome(); renderReels(); renderRoom(); renderExplore(); renderMessages();
     if(me){
-      const r = location.hash.replace('#','') || 'home';
-      go(['home','reels','room','explore','messages'].includes(r) ? r : 'home');
+      applyHashRoute();
     } else {
       go('home');
       showGate();
+      if(location.hash.startsWith('#reset/')) applyHashRoute();
     }
     return;
   }

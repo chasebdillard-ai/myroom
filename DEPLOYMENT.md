@@ -23,16 +23,18 @@ Stack: **Node 22 + Express + Neon Free Postgres + Render (or Koyeb) Free Web Ser
 1. Sign up at [neon.tech](https://neon.tech) and create a project (`myroom`).
 2. Copy the pooled connection string (`postgres://...neon.tech/neondb?sslmode=require`).
 
-### Step 2: Deploy to Render (Blueprint) or Koyeb
-**Option 1 — Render (one-click Blueprint using `render.yaml`):**
-1. Go to [dashboard.render.com](https://dashboard.render.com) → **New → Blueprint** and connect your GitHub repo.
-2. Render detects `render.yaml` and auto-generates `SESSION_SECRET`.
-3. Paste your Neon `DATABASE_URL` and set `APP_URL=https://<your-service>.onrender.com`.
-4. Deploy! On first boot, the server creates all tables and seeds **Chase Dillard (@chasedillard)** + the starter community (`SEED_DEMO_DATA=true`, or set `false` for a clean world with Chase only).
+### Step 2: Deploy to Render (1-Click Blueprint) or Koyeb
+**Option 1 — Render (1-Click Blueprint using `render.yaml`):**
+1. Open the 1-click deploy link: https://render.com/deploy?repo=https://github.com/chasebdillard-ai/myroom
+2. Render automatically reads `render.yaml`, generates `SESSION_SECRET`, and configures `RENDER_EXTERNAL_URL`.
+3. Paste your two secrets when prompted:
+   - `DATABASE_URL` — your Neon Postgres connection string from Step 1
+   - `CHASE_INITIAL_PASSWORD` — your founder login password for `chase@myroom.app` (`@chasedillard`)
+4. Click **Deploy Blueprint**. On first boot, MyRoom creates all tables and seeds **Chase Dillard (@chasedillard)** + the starter community (`SEED_DEMO_DATA=true`, or change to `false` for a clean world with Chase only).
 
 **Option 2 — Koyeb Free Tier (no idle spin-down):**
-1. Connect your GitHub repo in Koyeb → deploy using the included `Dockerfile`.
-2. Set environment variables: `NODE_ENV=production`, `DATABASE_URL`, `SESSION_SECRET` (32+ random chars), `APP_URL`.
+1. Connect `chasebdillard-ai/myroom` in Koyeb → deploy using the included `Dockerfile`.
+2. Set environment variables: `NODE_ENV=production`, `DATABASE_URL`, `SESSION_SECRET` (32+ random chars), `CHASE_INITIAL_PASSWORD`, `APP_URL`.
 
 ### Step 3: Optional Free Add-Ons
 - **Keep Render awake on launch day ($0):** Add a free 5-minute HTTPS monitor at [uptimerobot.com](https://uptimerobot.com) pointing to `https://<your-app>/api/health`.

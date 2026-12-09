@@ -2,7 +2,12 @@
 
 **Your space, your people, your noise.**
 
-A nostalgic-yet-modern social app that fuses the golden era of MySpace and Facebook with a TikTok-style vertical video feed. Everything here is self-contained — no external images, fonts, or APIs — so it runs offline and previews anywhere.
+- **Live Multi-User App (Route B — Render + Neon Postgres):** https://myroom-f3k1.onrender.com
+- **Public Static Demo (Route A — GitHub Pages):** https://chasebdillard-ai.github.io/myroom/
+- **Standalone Offline Build:** https://chasebdillard-ai.github.io/myroom/myroom-app.html
+- **Deploy Your Own ($0):** See [`DEPLOYMENT.md`](DEPLOYMENT.md)
+
+A nostalgic-yet-modern social app that fuses the golden era of MySpace and Facebook with a TikTok-style vertical video feed — powered by a real multi-user Express + PostgreSQL backend, while still shipping a zero-network single-file offline build (`myroom-app.html`).
 
 ---
 

@@ -358,12 +358,25 @@ async function initSchema(db) {
   }
 }
 
+function normalizeDatabaseUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  // Handle Neon's default copy button which wraps the URI as: psql 'postgresql://...'
+  const match = s.match(/postgres(?:ql)?:\/\/[^\s'"]+/i);
+  if (match) return match[0];
+  return s.replace(/^['"]|['"]$/g, '').trim();
+}
+
 function createDatabase(options = {}) {
-  const databaseUrl = options.databaseUrl ?? process.env.DATABASE_URL ?? '';
+  const rawUrl = options.databaseUrl ?? process.env.DATABASE_URL ?? '';
+  const databaseUrl = normalizeDatabaseUrl(rawUrl);
   let db;
   if (/^postgres(ql)?:\/\//i.test(databaseUrl)) {
     db = createPgDb(databaseUrl);
   } else {
+    if (process.env.NODE_ENV === 'production' && !options.sqlitePath) {
+      console.warn('[db] WARNING: DATABASE_URL is missing or not a postgres:// URL — falling back to ephemeral SQLite! Set DATABASE_URL to Neon Postgres for persistent multi-user data.');
+    }
     const dataDir = options.dataDir || process.env.DATA_DIR || path.join(__dirname, '..', 'data');
     const sqlitePath = options.sqlitePath || process.env.DATABASE_PATH || path.join(dataDir, 'myroom.sqlite');
     db = createSqliteDb(sqlitePath);
@@ -372,4 +385,4 @@ function createDatabase(options = {}) {
   return db;
 }
 
-module.exports = { createDatabase, initSchema };
+module.exports = { createDatabase, initSchema, normalizeDatabaseUrl };

@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { createDatabase } = require('../db');
+const { createDatabase, normalizeDatabaseUrl } = require('../db');
 const { seedDatabase } = require('../seed');
 const { createApp } = require('../app');
 const { sanitizeRoomHTML, sanitizeRoomCSS } = require('../sanitize');
@@ -101,6 +101,12 @@ test('Sanitizers strip XSS scripts, handlers, CSS url() exfiltration, and scope 
   assert.ok(cleanCss.includes('#view-room.themed .blurb'), 'blurb scoped under #view-room.themed');
   assert.ok(cleanCss.includes('color: #ff5ea8;'), 'safe color preserved');
   assert.ok(cleanCss.includes('#view-room.themed .room-id h1'), 'room heading scoped');
+
+  // Neon default copy format (`psql 'postgresql://...'`) unwraps cleanly
+  assert.equal(
+    normalizeDatabaseUrl("psql 'postgresql://user:pass@ep-cool.us-east-2.aws.neon.tech/neondb?sslmode=require'"),
+    'postgresql://user:pass@ep-cool.us-east-2.aws.neon.tech/neondb?sslmode=require'
+  );
 });
 
 test('Health, config, and legal pages respond cleanly', async () => {

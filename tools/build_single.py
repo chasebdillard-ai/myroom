@@ -8,6 +8,14 @@ OUT = ROOT / 'myroom-app.html'
 
 html = (APP / 'index.html').read_text(encoding='utf-8')
 
+# 0) Keep single-file offline build zero-network with embedded official SVG icon
+icon_svg_b64 = base64.b64encode((APP / 'assets/myroom-icon-app.svg').read_bytes()).decode()
+html = re.sub(r'<link rel="(?:manifest|apple-touch-icon|icon|shortcut icon)"[^>]*/>\s*', '', html)
+html = html.replace(
+    '<link rel="stylesheet" href="css/app.css"/>',
+    f'<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{icon_svg_b64}"/>\n<link rel="stylesheet" href="css/app.css"/>'
+)
+
 # 1) inline CSS with fonts as data URIs
 css = (APP / 'css/app.css').read_text(encoding='utf-8')
 def font_sub(m):

@@ -125,6 +125,11 @@ test('Health, config, and legal pages respond cleanly', async () => {
     assert.equal(r.status, 200);
     assert.ok(r.data.includes('MyRoom'));
   }
+
+  for (const asset of ['/manifest.webmanifest', '/apple-touch-icon.png', '/favicon.ico', '/assets/myroom-og.png', '/assets/icon-512.png']) {
+    const r = await fetch(baseUrl + asset);
+    assert.equal(r.status, 200, `${asset} should return 200`);
+  }
 });
 
 test('Multi-user signup, Chase first-friend invariant, CSRF enforcement, Pins, Rooms, MyFamily privacy, Guestbook, Top 3, Uploads, Report/Block, GDPR export & delete', async () => {

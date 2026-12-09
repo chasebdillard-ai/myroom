@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<defs>
+<linearGradient id="ibg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1F6EB6"/><stop offset="1" stop-color="#214C9A"/></linearGradient>
+<linearGradient id="is" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F7F4F2"/><stop offset=".5" stop-color="#DEDBDA"/><stop offset="1" stop-color="#B5B3B2"/></linearGradient>
+<linearGradient id="ih" x1="0" y1="0" x2=".25" y2="1"><stop offset="0" stop-color="#FBF9F7"/><stop offset=".55" stop-color="#E2DFDE"/><stop offset="1" stop-color="#C3C1C0"/></linearGradient>
+<filter id="ish" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="1.2" stdDeviation="1.6" flood-color="#0A2B55" flood-opacity=".4"/></filter>
+</defs>
+<rect width="512" height="512" rx="112.64" fill="url(#ibg)"/>
+<g transform="translate(32.0,0.0) scale(3.764705882352941)" filter="url(#ish)">
+<path d="M 0.00 85.00 L 0.00 47.61 A 15.50 9.61 0 0 1 31.00 47.61 L 31.00 85.00 Z" fill="url(#is)"/><path d="M 26.00 109.00 L 26.00 55.52 A 21.00 13.02 0 0 1 68.00 55.52 L 68.00 109.00 Z" fill="url(#is)"/><path d="M 60.00 136.00 L 60.00 74.55 A 29.50 26.55 0 0 1 119.00 74.55 L 119.00 136.00 Z" fill="url(#is)"/>
+<circle cx="15.5" cy="22.5" r="11.8" fill="url(#ih)" stroke="#1F6EB6" stroke-width="1.9"/><circle cx="47.5" cy="22.5" r="16.4" fill="url(#ih)" stroke="#1F6EB6" stroke-width="1.9"/><circle cx="88.2" cy="22.0" r="21.8" fill="url(#ih)" stroke="#1F6EB6" stroke-width="1.9"/>
+</g></svg>

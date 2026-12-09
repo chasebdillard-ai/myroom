@@ -7,6 +7,8 @@ function legalShell(title, bodyHtml) {
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>${title} — MyRoom</title>
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png"/>
+<link rel="icon" type="image/svg+xml" href="/assets/myroom-icon-app.svg"/>
 <link rel="icon" href="/favicon.ico"/>
 <style>
   :root { --blue:#1F6EB6; --deep:#214C9A; --paper:#F4F1EC; --ink:#26221F; --muted:#6B635C; }

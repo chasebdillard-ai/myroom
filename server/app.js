@@ -353,7 +353,11 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
 <meta property="og:title" content="${escAttr(title)}"/>
 <meta property="og:description" content="${escAttr(desc)}"/>
 <meta property="og:type" content="profile"/>
-<meta name="twitter:card" content="summary"/>
+<meta property="og:image" content="/assets/myroom-og.png"/>
+<meta name="twitter:card" content="summary_large_image"/>
+<meta name="twitter:image" content="/assets/myroom-og.png"/>
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png"/>
+<link rel="icon" type="image/svg+xml" href="/assets/myroom-icon-app.svg"/>
 <meta http-equiv="refresh" content="0;url=${escAttr(targetHash)}"/>
 </head><body><script>location.replace(${JSON.stringify(targetHash)});</script><p>Opening <a href="${escAttr(targetHash)}">${escAttr(title)}</a>…</p></body></html>`);
     } catch (err) {
@@ -1921,7 +1925,17 @@ function createApp({ db, uploadsDir, disableRateLimit = false } = {}) {
     res.send("window.CHASE_PHOTO = '/assets/chase-avatar.jpg';\n");
   });
   app.get('/favicon.ico', (_req, res) => {
-    res.sendFile(path.join(brandAssetsDir, 'myroom-favicon-192.png'));
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.sendFile(path.join(appStaticDir, 'assets', 'favicon.ico'));
+  });
+  app.get(['/apple-touch-icon.png', '/apple-touch-icon-precomposed.png', '/apple-touch-icon-180x180.png'], (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.sendFile(path.join(appStaticDir, 'assets', 'apple-touch-icon.png'));
+  });
+  app.get('/manifest.webmanifest', (_req, res) => {
+    res.type('application/manifest+json');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.sendFile(path.join(appStaticDir, 'manifest.webmanifest'));
   });
   app.use('/assets', express.static(path.join(appStaticDir, 'assets'), { maxAge: '7d' }));
   app.use('/assets', express.static(brandAssetsDir, { maxAge: '7d' }));

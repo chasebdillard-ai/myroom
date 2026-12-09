@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: myroom
+    runtime: docker
+    plan: free
+    region: ohio
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false # Paste your free Neon Postgres connection string in Render dashboard
+      - key: APP_URL
+        sync: false # e.g. https://myroom.onrender.com
+      - key: SEED_DEMO_DATA
+        value: "true"
+      - key: ALLOW_CUSTOM_CSS
+        value: "true"
+      - key: ENABLE_PHONE_LOGIN
+        value: "false"
+      - key: REQUIRE_VERIFIED
+        value: "false"
+      - key: MODERATION_EMAIL
+        value: safety@myroom.app
